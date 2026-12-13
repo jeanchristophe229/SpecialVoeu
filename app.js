@@ -85,8 +85,33 @@ document.querySelectorAll(".theme-choice").forEach(btn=>btn.addEventListener("cl
 document.querySelectorAll("[data-preset]").forEach(a=>a.addEventListener("click",()=>setPreset(a.dataset.preset)));
 form.addEventListener("submit",e=>{e.preventDefault();if(!recipient.value.trim()){showToast(t("fill_name"));recipient.focus();return}updateCard();card.scrollIntoView({behavior:"smooth",block:"center"})});
 function getPayload(){return {r:recipient.value.trim(),s:sender.value.trim(),m:message.value.trim()||t("card_default"),th:currentTheme,l:currentLang}}
-function makeShareUrl(){const payload=getPayload();const encoded=btoa(unescape(encodeURIComponent(JSON.stringify(payload))));const url=new URL(location.href);url.hash="wish="+encoded;return url.toString()}
-function applyIncomingWish(){if(!location.hash.startsWith("#wish="))return false;try{const raw=decodeURIComponent(escape(atob(location.hash.slice(6))));const p=JSON.parse(raw);recipient.value=String(p.r||"").slice(0,36);sender.value=String(p.s||"").slice(0,36);message.value=String(p.m||"").slice(0,240);currentTheme=["evergreen","noel","midnight","ivory"].includes(p.th)?p.th:"evergreen";currentLang=["fr","en","es","pt"].includes(p.l)?p.l:"fr";$("#languageSelect").value=currentLang;applyLanguage();document.querySelectorAll(".theme-choice").forEach(b=>b.classList.toggle("active",b.dataset.theme===currentTheme));updateCard();showWishReveal();return true}catch(e){console.warn("Invalid shared card URL",e);return false}}
+function applyWishPayload(p){
+ recipient.value=String(p.r||"").slice(0,36);
+ sender.value=String(p.s||"").slice(0,36);
+ message.value=String(p.m||"").slice(0,240);
+ currentTheme=["evergreen","noel","midnight","ivory"].includes(p.th)?p.th:"evergreen";
+ currentLang=["fr","en","es","pt"].includes(p.l)?p.l:"fr";
+ $("#languageSelect").value=currentLang;
+ const matchingPreset=Object.keys(messages[currentLang]).find(key=>key!=="custom"&&messages[currentLang][key]===message.value);
+ preset.value=matchingPreset||"custom";
+ applyLanguage();
+ document.querySelectorAll(".theme-choice").forEach(b=>b.classList.toggle("active",b.dataset.theme===currentTheme));
+ updateCard();showWishReveal();
+}
+function makeLegacyShareUrl(){const payload=getPayload();const encoded=btoa(unescape(encodeURIComponent(JSON.stringify(payload))));const url=new URL(location.href);url.hash="wish="+encoded;return url.toString()}
+async function applyIncomingWish(){
+ const shortMatch=location.pathname.match(/^\/w\/([A-Za-z0-9_-]{6,16})\/?$/);
+ if(shortMatch){
+  try{
+   const response=await fetch(`/api/wishes/${encodeURIComponent(shortMatch[1])}`,{headers:{"Accept":"application/json"}});
+   if(!response.ok)throw new Error(response.status===404?"Cette carte n'existe plus ou a expiré.":"Impossible de récupérer cette carte.");
+   const result=await response.json();applyWishPayload(result.wish);return true;
+  }catch(e){console.warn("Unable to load shared wish",e);showToast(e.message||"Ce vœu est momentanément indisponible.");return false}
+ }
+ if(!location.hash.startsWith("#wish="))return false;
+ try{const raw=decodeURIComponent(escape(atob(location.hash.slice(6))));applyWishPayload(JSON.parse(raw));return true}
+ catch(e){console.warn("Invalid shared card URL",e);return false}
+}
 function showWishReveal(){
  const overlay=$("#wishReveal");
  const labels={fr:{eyebrow:"✦ UN MESSAGE RIEN QUE POUR TOI ✦",greeting:"Quelqu’un pense à toi…",cta:"À ton tour de créer un vœu",close:"Voir le site Noël Magique ↓",kicker:"EN CETTE BELLE SAISON",title:"Joyeux<br><em>Noël</em>"},en:{eyebrow:"✦ A MESSAGE JUST FOR YOU ✦",greeting:"Someone is thinking of you…",cta:"Now it’s your turn to create a wish",close:"Explore Noël Magique ↓",kicker:"IN THIS BEAUTIFUL SEASON",title:"Merry<br><em>Christmas</em>"},es:{eyebrow:"✦ UN MENSAJE SOLO PARA TI ✦",greeting:"Alguien está pensando en ti…",cta:"Ahora crea tu propio deseo",close:"Descubre Noël Magique ↓",kicker:"EN ESTA LINDA TEMPORADA",title:"Feliz<br><em>Navidad</em>"},pt:{eyebrow:"✦ UMA MENSAGEM SÓ PARA VOCÊ ✦",greeting:"Alguém está pensando em você…",cta:"Agora crie seu próprio desejo",close:"Conheça Noël Magique ↓",kicker:"NESTA LINDA TEMPORADA",title:"Feliz<br><em>Natal</em>"}}[currentLang];
@@ -102,7 +127,22 @@ function showWishReveal(){
 function closeWishReveal(){const overlay=$("#wishReveal");overlay.classList.remove("is-visible","is-opened","show-cta");overlay.setAttribute("aria-hidden","true");document.body.classList.remove("wish-mode");history.replaceState(null,"",location.pathname+location.search);}
 $("#revealCta").addEventListener("click",e=>{e.preventDefault();closeWishReveal();setTimeout(()=>$("#create").scrollIntoView({behavior:"smooth",block:"start"}),80)});
 $("#revealClose").addEventListener("click",()=>{closeWishReveal();window.scrollTo({top:0,behavior:"smooth"})});
-async function shareWish(){if(!recipient.value.trim()){showToast(t("fill_name"));recipient.focus();return}const url=makeShareUrl();const text=`${t("share_text")} ${url}`;try{if(navigator.share){await navigator.share({title:"Noël Magique",text:t("share_text"),url});}else{await navigator.clipboard.writeText(url);showToast(t("copied"));}}catch(e){if(e.name!=="AbortError"){try{await navigator.clipboard.writeText(url);showToast(t("copied"))}catch(_){showToast(t("share_error"))}}}}
+async function shareWish(){
+ if(!recipient.value.trim()){showToast(t("fill_name"));recipient.focus();return}
+ const button=$("#shareBtn");button.disabled=true;
+ try{
+  const response=await fetch("/api/wishes",{method:"POST",headers:{"Content-Type":"application/json","Accept":"application/json"},body:JSON.stringify(getPayload())});
+  if(!response.ok){const error=await response.json().catch(()=>({}));throw new Error(error.error||"Le lien court n'a pas pu être créé.")}
+  const result=await response.json();const url=new URL(`/w/${result.id}`,location.origin).toString();
+  if(navigator.share){await navigator.share({title:"Noël Magique",text:t("share_text"),url});}
+  else{await navigator.clipboard.writeText(url);showToast(t("copied"));}
+ }catch(e){
+  if(e.name==="AbortError")return;
+  console.error("Short-link creation failed",e);
+  try{const fallback=makeLegacyShareUrl();await navigator.clipboard.writeText(fallback);showToast("Service de lien court indisponible : lien classique copié.")}
+  catch(_){showToast(e.message||t("share_error"))}
+ }finally{button.disabled=false}
+}
 $("#shareBtn").addEventListener("click",shareWish);
 async function downloadCard(){
  if(!recipient.value.trim()){showToast(t("fill_name"));recipient.focus();return}
@@ -118,4 +158,4 @@ function applyLanguage(){document.documentElement.lang=currentLang;document.quer
 }[currentLang];[...preset.options].forEach((o,i)=>o.textContent=labels[i]);if(!message.value.trim()||Object.values(messages).some(x=>Object.values(x).includes(message.value)))setPreset(preset.value);updateCard()}
 $("#languageSelect").addEventListener("change",e=>{currentLang=e.target.value;applyLanguage()});
 $("#year").textContent=new Date().getFullYear();
-setPreset("joy");const incomingWish=applyIncomingWish();updateCard();
+setPreset("joy");applyIncomingWish();updateCard();
